@@ -51,7 +51,19 @@ main{grid-template-columns:var(--wl,200px) 8px minmax(0,1fr) 8px var(--wr,125px)
 .head{width:170px}.cells{gap:1px;min-width:0}.cell{min-width:0;overflow:hidden}
 .tabs{flex-direction:column}.p{font-size:11px;padding:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pick{width:100%;margin:2px 0;background:#202428;color:inherit;border:1px solid var(--a);border-radius:4px;font:inherit}
-</style></head><body>
+</style><style>
+body{padding:0}#app{width:1240px;min-width:0;max-width:none;border-radius:0}
+header,footer{padding:3px 10px;gap:8px}h1{font-size:19px}h1 small{font-size:13px}
+main{padding:4px;gap:2px}section{padding:4px}h2{font-size:12px;margin-bottom:3px}
+main>section:first-child,main>section:last-child{display:flex;flex-direction:column}
+.scroll{flex:1;height:0!important;min-height:220px}
+.cell{height:21px;line-height:21px}.row{margin-bottom:1px}.head{font-size:11px}#vel{height:34px}
+.roll .cell,.head.key{height:14px;line-height:14px}#rack{margin-top:3px;gap:2px}.slot{padding:2px;font-size:11px}.slot canvas{height:22px}
+#app>section{margin:0 4px 4px!important}#inst .slot button{padding:0 5px}
+.big{width:38px;height:38px}.big:after{inset:4px}.lab br{display:none}.lab .k{display:block;margin:auto}
+canvas#wave{height:44px}canvas#meter{height:40px}button,input{padding:2px 6px}
+</style>
+</head><body>
 <div id="app">
 <header>
  <h1>DJ JHOON<small>RITMOS</small></h1>
@@ -558,7 +570,7 @@ $("xkit").onclick=saveKit;
 const M=document.querySelector("main"),secs=[...M.children];
 [["--wl",1,1,0],["--wr",2,-1,2]].forEach(([v,at,dir,side])=>{const h=document.createElement("div");h.className="grip";h.title="Arrastra para cambiar el ancho";secs[at].before(h);
  let x0,w0;h.onpointerdown=e=>{x0=e.clientX;w0=secs[side].offsetWidth;h.setPointerCapture(e.pointerId)};
- h.onpointermove=e=>{if(h.hasPointerCapture(e.pointerId))M.style.setProperty(v,Math.max(100,Math.min(420,w0+(e.clientX-x0)*dir))+"px")}});
+ h.onpointermove=e=>{if(h.hasPointerCapture(e.pointerId))M.style.setProperty(v,Math.max(100,Math.min(420,w0+(e.clientX-x0)*dir/(window.Z||1)))+"px")}});
 
 /* Controles */
 [["sw","sw"],["punch","punch"],["hum","hum"],["master","master"]].forEach(([id,k])=>knob($(id),()=>S[k],v=>S[k]=v));
@@ -605,5 +617,11 @@ if(window.__JUCE__){
   const now=state();if(now!==last){last=now;call("pattern",now)}
  },100);
 }
+</script>
+<script>
+/* escala toda la interfaz al tamaño de la ventana */
+function fit(){const a=document.getElementById("app");if(S.open!=null)return;a.style.zoom=1;
+ window.Z=Math.max(.5,Math.min(innerWidth/1240,innerHeight/a.offsetHeight));a.style.zoom=Z;a.style.margin="0 auto"}
+addEventListener("resize",fit);fit();
 </script>
 </body></html>
