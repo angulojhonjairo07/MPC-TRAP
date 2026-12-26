@@ -19,6 +19,7 @@ public:
     std::atomic<int> step { -1 };
     std::atomic<double> hostBpm { 0 };
     std::atomic<bool> uiPlay { false };
+    int editorW = 1240, editorH = 780;
 
     void setPattern(const juce::String& json)
     {
@@ -168,11 +169,17 @@ public:
     {
         addAndMakeVisible(web);
         setResizable(true, true);
-        setSize(1280, 800);
+        setResizeLimits(700, 450, 2600, 1700);
+        setSize(proc.editorW, proc.editorH);
         web.goToURL(juce::WebBrowserComponent::getResourceProviderRoot());
         startTimerHz(30);
     }
-    void resized() override { web.setBounds(getLocalBounds()); }
+    // franja libre abajo para que se vea la esquina de redimensionar
+    void resized() override
+    {
+        web.setBounds(getLocalBounds().withTrimmedBottom(16));
+        proc.editorW = getWidth(); proc.editorH = getHeight();
+    }
 
 private:
     juce::WebBrowserComponent::Options options()
