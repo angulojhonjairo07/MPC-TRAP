@@ -5,7 +5,7 @@
 constexpr int kTracks = 10;
 struct Event { double pos; float vel; float semi; };
 struct Track { float gain = 0, pan = 0; std::vector<Event> events; };
-struct Pattern { double bpm = 100, len = 32; bool sync = true; float punch = 0.5f; Track tracks[kTracks]; };
+struct Pattern { double bpm = 100, len = 32; bool sync = true, multi = false; float punch = 0.5f; Track tracks[kTracks]; };
 struct Sample { juce::AudioBuffer<float> data; double rate = 44100; };
 struct Voice { bool on = false; double pos = 0, inc = 1; float vel = 0; };
 struct Trigger { int offset, track; float vel, semi; };
@@ -13,20 +13,69 @@ struct Trigger { int offset, track; float vel, semi; };
 class Processor : public juce::AudioProcessor
 {
 public:
-    Processor() : AudioProcessor(BusesProperties().withOutput("Out", juce::AudioChannelSet::stereo(), true))
+    Processor() : AudioProcessor(buses())
     { triggers.reserve(2048); }
+
+    // salida 1 = mezcla; salidas 2 a 11 = un sonido cada una
+    static BusesProperties buses()
+    {
+        const auto st = juce::AudioChannelSet::stereo();
+        auto p = BusesProperties().withOutput("Master", st, true);
+        for (auto* n : { "Kick", "Snare", "Hi-Hat", "Open Hat", "808", "Perc", "Rim", "Shaker", "Perc 2", "Perc 3" })
+            p = p.withOutput(n, st, true);
+        return p;
+    }
+    bool isBusesLayoutSupported(const BusesLayout& layout) const override
+    {
+        if (layout.getMainOutputChannelSet() != juce::AudioChannelSet::stereo()) return false;
+        for (auto& set : layout.outputBuses)
+            if (! set.isDisabled() && set != juce::AudioChannelSet::stereo()) return false;
+        return true;
+    }
 
     std::atomic<int> step { -1 };
     std::atomic<double> hostBpm { 0 };
     std::atomic<bool> uiPlay { false };
+    juce::CriticalSection stateLock;
+    juce::String uiState, patternJson, sampleData[kTracks];
+    double sampleRates[kTracks] {};
+
+    static juce::File folderList()
+    {
+        return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("DJ JHOON/carpetas_tb.txt");
+    }
+    static juce::StringArray folders()
+    {
+        juce::StringArray a; a.addLines(folderList().loadFileAsString()); a.removeEmptyStrings(); return a;
+    }
+    static void saveFolders(const juce::StringArray& a)
+    {
+        folderList().getParentDirectory().createDirectory();
+        folderList().replaceWithText(a.joinIntoString("\n"));
+    }
+    juce::String stateJson()
+    {
+        const juce::ScopedLock sl(stateLock);
+        auto* o = new juce::DynamicObject();
+        juce::Array<juce::var> list;
+        for (int i = 0; i < kTracks; ++i)
+        {
+            auto* t = new juce::DynamicObject();
+            t->setProperty("rate", sampleRates[i]); t->setProperty("data", sampleData[i]);
+            list.add(juce::var(t));
+        }
+        o->setProperty("ui", uiState); o->setProperty("s", list); o->setProperty("play", uiPlay.load());
+        return juce::JSON::toString(juce::var(o), true);
+    }
     int editorW = 1240, editorH = 780;
 
     void setPattern(const juce::String& json)
     {
+        { const juce::ScopedLock sl(stateLock); patternJson = json; }
         auto v = juce::JSON::parse(json);
         Pattern p;
         p.bpm = v["bpm"]; p.len = juce::jmax(1.0, (double) v["len"]);
-        p.sync = v["sync"]; p.punch = (float) v["punch"];
+        p.sync = v["sync"]; p.multi = v["multi"]; p.punch = (float) v["punch"];
         for (int i = 0; i < kTracks; ++i)
         {
             auto t = v["t"][i];
@@ -43,6 +92,7 @@ public:
     void setSample(int track, double rate, const juce::String& base64)
     {
         if (track < 0 || track >= kTracks) return;
+        { const juce::ScopedLock sl(stateLock); sampleData[track] = base64; sampleRates[track] = rate; }
         juce::MemoryOutputStream raw;
         std::unique_ptr<Sample> s;
         if (base64.isNotEmpty() && juce::Base64::convertFromBase64(raw, base64))
@@ -107,6 +157,18 @@ public:
         }
         else { clock = 0; step = -1; }
 
+        // destino de cada pista: su propia salida o la mezcla principal
+        float* dest[kTracks][2];
+        for (int t = 0; t < kTracks; ++t)
+        {
+            int bus = 0;
+            if (pattern.multi && ! standalone && t + 1 < getBusCount(false) && getBus(false, t + 1)->isEnabled())
+                bus = t + 1;
+            auto target = getBusBuffer(out, false, bus);
+            dest[t][0] = target.getWritePointer(0);
+            dest[t][1] = target.getWritePointer(1);
+        }
+
         size_t next = 0;
         const float k = 1.0f + pattern.punch * 5.0f;
         for (int n = 0; n < num; ++n)
@@ -127,12 +189,12 @@ public:
                 if (i + 1 >= data.getNumSamples()) { v.on = false; continue; }
                 const float frac = (float) (v.pos - i);
                 const float pan = pattern.tracks[t].pan;
-                for (int c = 0; c < out.getNumChannels() && c < 2; ++c)
+                for (int c = 0; c < 2; ++c)
                 {
                     float x = data.getSample(c, i) * (1.0f - frac) + data.getSample(c, i + 1) * frac;
                     x *= v.vel * pattern.tracks[t].gain;
                     if (t == 4) x = std::tanh(k * x) / std::tanh(k);
-                    out.addSample(c, n, x * (c == 0 ? juce::jmin(1.0f, 1.0f - pan) : juce::jmin(1.0f, 1.0f + pan)));
+                    dest[t][c][n] += x * (c == 0 ? juce::jmin(1.0f, 1.0f - pan) : juce::jmin(1.0f, 1.0f + pan));
                 }
                 v.pos += v.inc;
             }
@@ -150,8 +212,26 @@ public:
     void setCurrentProgram(int) override {}
     const juce::String getProgramName(int) override { return {}; }
     void changeProgramName(int, const juce::String&) override {}
-    void getStateInformation(juce::MemoryBlock&) override {}
-    void setStateInformation(const void*, int) override {}
+    void getStateInformation(juce::MemoryBlock& dest) override
+    {
+        const juce::ScopedLock sl(stateLock);
+        juce::MemoryOutputStream out(dest, false);
+        out.writeString(uiState); out.writeString(patternJson);
+        for (int i = 0; i < kTracks; ++i) { out.writeDouble(sampleRates[i]); out.writeString(sampleData[i]); }
+    }
+    void setStateInformation(const void* data, int size) override
+    {
+        juce::MemoryInputStream in(data, (size_t) size, false);
+        const auto ui = in.readString(), pat = in.readString();
+        if (ui.isEmpty()) return;
+        { const juce::ScopedLock sl(stateLock); uiState = ui; }
+        if (pat.isNotEmpty()) setPattern(pat);
+        for (int i = 0; i < kTracks; ++i)
+        {
+            const double rate = in.readDouble();
+            setSample(i, rate, in.readString());
+        }
+    }
 
 private:
     juce::SpinLock lock;
@@ -174,10 +254,9 @@ public:
         web.goToURL(juce::WebBrowserComponent::getResourceProviderRoot());
         startTimerHz(30);
     }
-    // franja libre abajo para que se vea la esquina de redimensionar
     void resized() override
     {
-        web.setBounds(getLocalBounds().withTrimmedBottom(16));
+        web.setBounds(getLocalBounds());
         proc.editorW = getWidth(); proc.editorH = getHeight();
     }
 
@@ -205,10 +284,71 @@ private:
                     juce::DragAndDropContainer::performExternalDragDropOfFiles({ file.getFullPathName() }, false, this);
                 done({});
             })
-            .withResourceProvider([](const juce::String&) -> std::optional<Web::Resource>
+            .withNativeFunction("save", [this](const Args& a, Done done) { { const juce::ScopedLock sl(proc.stateLock); proc.uiState = a[0].toString(); } done({}); })
+            .withNativeFunction("resize", [this](const Args& a, Done done)
             {
-                auto* d = reinterpret_cast<const std::byte*>(BinaryData::index_html);
-                return Web::Resource { { d, d + BinaryData::index_htmlSize }, "text/html" };
+                setSize(juce::jlimit(700, 2600, (int) a[0]), juce::jlimit(450, 1700, (int) a[1])); done({});
+            })
+            .withNativeFunction("addFolder", [this](const Args&, Done done)
+            {
+                chooser = std::make_unique<juce::FileChooser>("Elige una carpeta de samples");
+                chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                    [this](const juce::FileChooser& fc)
+                    {
+                        const auto dir = fc.getResult();
+                        if (! dir.isDirectory()) return;
+                        auto list = Processor::folders();
+                        list.addIfNotAlreadyThere(dir.getFullPathName());
+                        Processor::saveFolders(list);
+                        web.evaluateJavascript("loadFolders(" + juce::String(list.indexOf(dir.getFullPathName())) + ",true)");
+                    });
+                done({});
+            })
+            .withNativeFunction("removeFolder", [this](const Args& a, Done done)
+            {
+                auto list = Processor::folders();
+                list.remove((int) a[0]);
+                Processor::saveFolders(list);
+                web.evaluateJavascript("loadFolders(0)");
+                done({});
+            })
+            .withResourceProvider([this](const juce::String& url) -> std::optional<Web::Resource>
+            {
+                auto reply = [](const void* data, size_t size, const char* type)
+                {
+                    auto* d = static_cast<const std::byte*>(data);
+                    return Web::Resource { { d, d + size }, type };
+                };
+                auto text = [&reply](const juce::String& t) { return reply(t.toRawUTF8(), t.getNumBytesAsUTF8(), "application/json"); };
+                if (url == "/state.json") return text(proc.stateJson());
+                if (url == "/folders.json")
+                {
+                    juce::Array<juce::var> out;
+                    files.clear();
+                    for (auto& path : Processor::folders())
+                    {
+                        const juce::File dir(path);
+                        auto found = dir.findChildFiles(juce::File::findFiles, true, "*.wav;*.mp3;*.ogg;*.flac;*.aif;*.aiff");
+                        juce::Array<juce::var> names;
+                        for (auto& f : found) names.add(f.getRelativePathFrom(dir).replaceCharacter('\\', '/'));
+                        files.push_back(found);
+                        auto* o = new juce::DynamicObject();
+                        o->setProperty("name", dir.getFileName()); o->setProperty("files", names);
+                        out.add(juce::var(o));
+                    }
+                    return text(juce::JSON::toString(juce::var(out), true));
+                }
+                if (url.startsWith("/file/"))
+                {
+                    const auto parts = juce::StringArray::fromTokens(url.substring(6), "/", "");
+                    const int i = parts[0].getIntValue(), j = parts[1].getIntValue();
+                    juce::MemoryBlock bytes;
+                    if (juce::isPositiveAndBelow(i, (int) files.size()) && juce::isPositiveAndBelow(j, files[(size_t) i].size())
+                        && files[(size_t) i][j].loadFileAsData(bytes))
+                        return reply(bytes.getData(), bytes.getSize(), "application/octet-stream");
+                    return std::nullopt;
+                }
+                return reply(BinaryData::index_html, (size_t) BinaryData::index_htmlSize, "text/html");
             });
     }
     void timerCallback() override
@@ -219,6 +359,8 @@ private:
         if (h > 0) web.evaluateJavascript("if(S.sync&&S.bpm!==" + juce::String(h) + ")setBpm(" + juce::String(h) + ")");
     }
     Processor& proc;
+    std::vector<juce::Array<juce::File>> files;
+    std::unique_ptr<juce::FileChooser> chooser;
     juce::WebBrowserComponent web;
     int lastStep = -2;
 };
