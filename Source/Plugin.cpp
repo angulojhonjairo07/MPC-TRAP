@@ -2,7 +2,7 @@
 #include <juce_gui_extra/juce_gui_extra.h>
 #include <BinaryData.h>
 
-constexpr int kTracks = 10;
+constexpr int kTracks = 16;
 struct Event { double pos; float vel; float semi; };
 struct Track { float gain = 0, pan = 0, tune = 0; std::vector<Event> events; };
 struct Pattern { double bpm = 100, len = 32; bool sync = true, multi = false; float punch = 0.5f, hum = 0.0f; Track tracks[kTracks]; };
@@ -46,7 +46,7 @@ public:
     {
         const auto st = juce::AudioChannelSet::stereo();
         auto p = BusesProperties().withOutput("Master", st, true);
-        for (auto* n : { "Kick", "Snare", "Hi-Hat", "Open Hat", "808", "Perc", "Rim", "Shaker", "Perc 2", "Perc 3" })
+        for (auto* n : { "Kick", "Snare", "Hi-Hat", "Open Hat", "808", "Perc", "Rim", "Shaker", "Perc 2", "Perc 3", "Clap", "Tom", "Conga", "Crash", "Ride", "Cowbell" })
             p = p.withOutput(n, st, true);
         return p;
     }
@@ -252,7 +252,7 @@ public:
         const int num = out.getNumSamples();
         triggers.clear();
 
-        // controlador MIDI: notas 36-45 = los 10 sonidos; 48-72 = 808 afinado (60 = tono original)
+        // controlador MIDI: notas 36-51 = los 16 sonidos; 60-84 = 808 afinado (72 = tono original)
         for (const auto item : midi)
         {
             const auto m = item.getMessage();
@@ -260,7 +260,7 @@ public:
             const int note = m.getNoteNumber();
             int t = -1; float semi = 0;
             if (note >= 36 && note < 36 + kTracks) t = note - 36;
-            else if (note >= 48 && note <= 72) { t = 4; semi = (float) (note - 60); }
+            else if (note >= 60 && note <= 84) { t = 4; semi = (float) (note - 72); }
             if (t >= 0 && triggers.size() < triggers.capacity())
                 triggers.push_back({ juce::jlimit(0, num - 1, item.samplePosition), t, m.getFloatVelocity(),
                                      semi + pattern.tracks[t].tune });
@@ -501,7 +501,7 @@ private:
                 if (total > 0) peak = mix.getMagnitude(0, total);
                 const float gain = peak > 0.98f ? 0.98f / peak : 1.0f;
                 juce::StringArray files;
-                const char* names[] = { "KICK", "SNARE", "HIHAT", "OPENHAT", "808", "PERC", "RIM", "SHAKER", "PERC2", "PERC3" };
+                const char* names[] = { "KICK", "SNARE", "HIHAT", "OPENHAT", "808", "PERC", "RIM", "SHAKER", "PERC2", "PERC3", "CLAP", "TOM", "CONGA", "CRASH", "RIDE", "COWBELL" };
                 auto write = [&](juce::AudioBuffer<float>& b, const juce::String& kind, const juce::String& name)
                 {
                     if (b.getNumSamples() == 0) return;
