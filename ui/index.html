@@ -368,7 +368,7 @@ function draw(){
   el("div","",sl,c.file).title=c.file;
   const rb=el("button","pick",sl,"⚄ Random");rb.disabled=!lib.length;rb.onclick=e=>{e.stopPropagation();randomOne(i)};
   el("button","pick",sl,"⚙ Editar").onclick=e=>{e.stopPropagation();edit(i)};
-  el("button","pick"+(c.lock?" on":""),sl,c.lock?"🔒 Fijo":"🔓 Libre").onclick=e=>{e.stopPropagation();c.lock=!c.lock;draw()};
+  el("button","pick"+(c.lock?" on":""),sl,c.lock?"🔒":"🔓").onclick=e=>{e.stopPropagation();c.lock=!c.lock;draw()};
   vk(sl,i);el("br","",sl);sm(sl,i);
  });
  drawVel();mix();
@@ -1088,4 +1088,53 @@ addEventListener("keydown",e=>{if(!(e.ctrlKey||e.metaKey)||e.target.tagName=="IN
  if(k=="z"){e.preventDefault();(e.shiftKey?br:bu).click()}else if(k=="y"){e.preventDefault();br.click()}});
 setInterval(record,300);
 </script>
+<script>
+/* AYUDAS: al pasar el cursor se explica cada control */
+(()=>{
+const T=[
+["#sw","Swing: atrasa los golpes intermedios para dar balanceo"],["#punch","808 Punch: más fuerza y saturación al 808"],["#hum","Humanize: varía un poco fuerza y tiempo"],["#master","Volumen general"],
+["#bpm","Tempo en golpes por minuto"],["#len","Largo del patrón en compases"],["#q","Buscar samples por nombre"],["#fold","Carpeta de samples en uso"],["#load","Agregar otra carpeta sin borrar las anteriores"],["#useall","Cargar sonidos de esta carpeta en los canales libres de candado"],["#delf","Quitar la carpeta de la lista (no borra archivos)"],
+["#lib","Elegir la librería de ritmos"],["#dest","Elige si un patrón de la lista cambia todo o un solo sonido"],["#impAll","Reemplazar todo el patrón con un archivo MIDI"],["#imp","Importar un MIDI en el sonido elegido arriba"],["#drag","Arrastra el patrón como MIDI a FL Studio"],
+["#play","Reproducir (barra espaciadora)"],["#stop","Detener"],["#reps","Cuántas veces se repite el patrón al exportar"],["#xkit","Guardar sonidos, MIDI y audio en una carpeta"],["#xmix","Exportar toda la mezcla en un WAV"],["#xstems","Exportar un WAV por cada sonido"],["#xmid","Exportar todo en un solo MIDI"],["#xmids","Exportar un MIDI por cada sonido"],
+["#rnd","Cambia al azar el patrón, los sonidos o ambos"],["#tm","Randomize cambia el patrón"],["#ts","Randomize cambia los sonidos"],["#sync","Usar el tempo automático"],["#pre","Escuchar el sample seleccionado"],["#meter","Medidor de salida"],["#wave","Forma de onda del sample"],
+["#vel b, #vel","Arrastra para cambiar la fuerza de cada golpe"],["#hgrip","Arrastra para agrandar o achicar Exportar"],[".grip","Arrastra para cambiar el ancho del panel"],
+["#tabs button","Ver los patrones de esta librería"],["#genres button","Cambiar de librería"],["#list summary","Abrir o cerrar esta carpeta de patrones"],["#list .p","Cargar este patrón"],
+[".roll .cell","Clic: poner o quitar nota. Fila = tono"],[".cell","Clic: poner o quitar golpe. Clic derecho: redoble"],[".k","Arrastra arriba o abajo para ajustar el volumen"],[".head","Abrir el piano roll de este sonido"],[".slot canvas","Clic para escuchar el sonido"]];
+const B=[[/^S$/,"Solo: escuchar únicamente este sonido"],[/^M$/,"Mute: silenciar este sonido"],[/⚙/,"Editar volumen, paneo, ataque, release, tono y filtros"],[/Random$/,"Probar otro sample del mismo tipo"],[/🔒|🔓/,"Candado: protege este sonido de los cambios al azar"],
+[/Deshacer/,"Volver un paso atrás"],[/Rehacer/,"Repetir lo deshecho"],[/Variación/,"Crear pequeños cambios y un redoble"],[/Tocar canción/,"Reproducir las secciones en el orden escrito"],[/^[AB]$/,"Sección del beat"],[/Grabar/,"Grabar los golpes de tus pads"],[/MEZCLA/,"Mantén y arrastra la mezcla a la playlist"],[/STEMS/,"Mantén y arrastra los stems a la playlist"],[/^⇲$/,"Arrastrar este sonido como audio"],[/^WAV$/,"Exportar este sonido en audio"],[/^MIDI$/,"Exportar el MIDI de este sonido"],[/Salidas al mixer/,"Cada sonido por su propio canal del mixer"],[/Guardar preset/,"Guardar patrón, sonidos y ajustes"],[/Borrar/,"Borrar el preset elegido"],[/Carpeta (MIDI|Stems|WAV)|📁 (MIDI|Stems|WAV)/,"Elegir dónde se guardan estas exportaciones"],[/Autonivel/,"Nivelar los volúmenes según el género"],[/Exportar sonidos/,"Guardar los samples cargados como WAV"],[/Limpiar/,"Borrar las notas de esta pista"],[/Rellenar/,"Llenar la pista a la velocidad de la rejilla"],[/^1\//,"Rejilla: cuanto mayor el número, golpes más rápidos"]];
+const tip=document.createElement("div");tip.style.cssText="position:fixed;z-index:20;pointer-events:none;display:none;max-width:260px;padding:5px 8px;border-radius:5px;background:#0b0d0f;color:#fff;border:1px solid var(--c);font:600 12px sans-serif";document.body.append(tip);
+function find(el){for(;el&&el!==document.body;el=el.parentElement){
+ if(el.tagName=="BUTTON"){const x=el.textContent.trim(),b=B.find(r=>r[0].test(x));if(b)return b[1]}
+ const t=T.find(r=>el.matches(r[0]));if(t)return t[1]}return ""}
+document.addEventListener("mousemove",e=>{
+ const text=e.buttons?"":find(e.target);if(!text){tip.style.display="none";return}
+ let n=e.target;for(;n&&n!==document.body;n=n.parentElement)if(n.title)n.removeAttribute("title");
+ tip.textContent=text;tip.style.display="block";
+ tip.style.left=Math.max(4,Math.min(e.clientX+12,innerWidth-tip.offsetWidth-6))+"px";
+ tip.style.top=(e.clientY+tip.offsetHeight+26>innerHeight?e.clientY-tip.offsetHeight-10:e.clientY+18)+"px";
+});
+})();
+</script>
+<style>.slot button.pick{padding:1px 4px}</style>
+<style>
+/* DISEÑO: barra limpia y un color por librería */
+#genres{display:none}header{flex-wrap:nowrap;justify-content:flex-start;gap:12px;border-bottom:2px solid var(--c);background:linear-gradient(#23272c,#14161a)}
+h1{font-size:24px}#lib{font:700 15px inherit;font-family:inherit;padding:4px 12px;border:2px solid var(--c);border-radius:6px;background:#111316;color:var(--c);min-width:180px}
+section{border-radius:10px;background:linear-gradient(#181b1f,#121417);border-color:#2b3036}h2{color:var(--c);letter-spacing:2px}
+.cell{border-radius:4px}#seq .cell.x,#vel b{background:var(--c)!important}.cell.now{box-shadow:0 0 8px 2px #fff}
+.slot{border-radius:8px;background:linear-gradient(#20242a,#14161a);border-bottom:3px solid var(--c)}
+.big{box-shadow:0 3px 8px #000c,0 0 0 2px #0b0d0f}button{border-radius:6px}
+</style>
+<script>
+(()=>{const C=["#FF9F1C","#B18CFF","#00F5D4","#C9D1D9","#4ADE80","#FFD93D","#FF5C6C","#4DA3FF"];
+const sel=document.createElement("select");sel.id="lib";document.querySelector("header h1").after(sel);
+G.forEach((g,i)=>{if(i!=3)el("option","",sel,g.n).value=i});
+const paint=()=>{document.documentElement.style.setProperty("--c",C[S.genre]);if(document.activeElement!==sel)sel.value=S.genre};
+sel.onchange=()=>{S.tab=+sel.value;load(S.tab,0);sel.blur();paint()};setInterval(paint,200);paint()})();
+</script>
+<style>
+/* la barra del plugin lleva además presets y salidas: más compacta para que quepa en una línea */
+header{flex-wrap:wrap;gap:8px;padding:3px 8px}header button,header select,header input{font-size:11px;padding:2px 6px}
+header #lib{font-size:14px}header select:not(#lib){max-width:140px}header input[placeholder]{width:105px!important}header #cpu{display:none}
+</style>
 </body></html>
