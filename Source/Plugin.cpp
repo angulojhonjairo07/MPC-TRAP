@@ -14,7 +14,24 @@ class Processor : public juce::AudioProcessor
 {
 public:
     Processor() : AudioProcessor(buses())
-    { triggers.reserve(2048); }
+    {
+        triggers.reserve(2048);
+        const auto size = juce::StringArray::fromTokens(setting("tam_tb.txt").loadFileAsString(), " ", "");
+        if (size.size() == 2) { editorW = size[0].getIntValue(); editorH = size[1].getIntValue(); }
+    }
+    static juce::File setting(const juce::String& name)
+    {
+        auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("DJ JHOON");
+        dir.createDirectory();
+        return dir.getChildFile(name);
+    }
+    // carpeta de exportación elegida para "MIDI", "Stems" o "WAV"
+    static juce::File exportDir(const juce::String& kind)
+    {
+        const auto path = setting("export_" + kind + ".txt").loadFileAsString().trim();
+        if (juce::File::isAbsolutePath(path)) return juce::File(path);
+        return juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("DJ JHOON Exports/" + kind);
+    }
 
     // salida 1 = mezcla; salidas 2 a 11 = un sonido cada una
     static BusesProperties buses()
@@ -247,12 +264,18 @@ class Editor : public juce::AudioProcessorEditor, private juce::Timer
 public:
     explicit Editor(Processor& p) : AudioProcessorEditor(p), proc(p), web(options())
     {
+        // leer antes: setResizeLimits llama a resized() y pisaría el tamaño guardado
+        const int w = proc.editorW, h = proc.editorH;
         addAndMakeVisible(web);
         setResizable(true, true);
         setResizeLimits(700, 450, 2600, 1700);
-        setSize(proc.editorW, proc.editorH);
+        setSize(w, h);
         web.goToURL(juce::WebBrowserComponent::getResourceProviderRoot());
         startTimerHz(30);
+    }
+    ~Editor() override
+    {
+        Processor::setting("tam_tb.txt").replaceWithText(juce::String(getWidth()) + " " + juce::String(getHeight()));
     }
     void resized() override
     {
@@ -282,6 +305,36 @@ private:
                 if (juce::Base64::convertFromBase64(bytes, a[0].toString())
                     && file.replaceWithData(bytes.getData(), bytes.getDataSize()))
                     juce::DragAndDropContainer::performExternalDragDropOfFiles({ file.getFullPathName() }, false, this);
+                done({});
+            })
+            .withNativeFunction("writeFile", [this](const Args& a, Done done)
+            {
+                const auto kind = a[0].toString();
+                auto file = Processor::exportDir(kind);
+                auto parts = juce::StringArray::fromTokens(a[1].toString(), "/", "");
+                for (auto& part : parts)
+                    file = file.getChildFile(juce::File::createLegalFileName(part));
+                file.getParentDirectory().createDirectory();
+                if (file.existsAsFile()) file = file.getNonexistentSibling();
+                juce::MemoryOutputStream bytes;
+                const bool ok = juce::Base64::convertFromBase64(bytes, a[2].toString())
+                                && file.replaceWithData(bytes.getData(), bytes.getDataSize());
+                const juce::String msg = (ok ? "Guardado: " : "No se pudo guardar: ") + file.getFullPathName();
+                web.evaluateJavascript("say(" + juce::JSON::toString(juce::var(msg)) + ")");
+                done({});
+            })
+            .withNativeFunction("chooseExport", [this](const Args& a, Done done)
+            {
+                const auto kind = a[0].toString();
+                chooser = std::make_unique<juce::FileChooser>("Carpeta para exportar " + kind, Processor::exportDir(kind));
+                chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                    [this, kind](const juce::FileChooser& fc)
+                    {
+                        const auto dir = fc.getResult();
+                        if (! dir.isDirectory()) return;
+                        Processor::setting("export_" + kind + ".txt").replaceWithText(dir.getFullPathName());
+                        web.evaluateJavascript("showPaths()");
+                    });
                 done({});
             })
             .withNativeFunction("save", [this](const Args& a, Done done) { { const juce::ScopedLock sl(proc.stateLock); proc.uiState = a[0].toString(); } done({}); })
@@ -320,6 +373,13 @@ private:
                     return Web::Resource { { d, d + size }, type };
                 };
                 auto text = [&reply](const juce::String& t) { return reply(t.toRawUTF8(), t.getNumBytesAsUTF8(), "application/json"); };
+                if (url == "/paths.json")
+                {
+                    auto* o = new juce::DynamicObject();
+                    for (auto* kind : { "MIDI", "Stems", "WAV" })
+                        o->setProperty(kind, Processor::exportDir(kind).getFullPathName());
+                    return text(juce::JSON::toString(juce::var(o), true));
+                }
                 if (url == "/state.json") return text(proc.stateJson());
                 if (url == "/folders.json")
                 {

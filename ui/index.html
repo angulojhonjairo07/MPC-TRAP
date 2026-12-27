@@ -569,6 +569,7 @@ function wav(chs){
 const wait=()=>new Promise(res=>setTimeout(res,500));
 /* mode: "mix", "stems" o número de pista. Misma ganancia en todo para que los stems sumen la mezcla */
 async function audio(mode){
+  window.KIND=mode==="stems"?"Stems":"WAV";
  const one=typeof mode=="number",all=NAMES.map((_,i)=>i).filter(i=>ch[i].buf&&hasNotes(i)&&(audible(i)||i===mode));
  if(!all.length||one&&!all.includes(mode))return say("No hay audio que exportar: carga tu carpeta y revisa que la pista tenga sample y golpes.");
  say("Exportando...");mix();
@@ -589,8 +590,9 @@ NAMES.forEach((n,i)=>{const d=el("div","slot",$("inst"));el("div","",d,n).style.
 async function saveKit(){
  if(!ch.some(c=>c.buf))return say("Carga tu carpeta de samples antes de guardar el kit.");
  let kit=null;
- if(window.showDirectoryPicker){try{const d=await showDirectoryPicker({mode:"readwrite"});kit=await d.getDirectoryHandle(base()+"_KIT",{create:true})}catch(e){return say("No se guardó. Elige una carpeta normal, por ejemplo una nueva en el Escritorio.")}}
+ if(!window.nativeWrite&&window.showDirectoryPicker){try{const d=await showDirectoryPicker({mode:"readwrite"});kit=await d.getDirectoryHandle(base()+"_KIT",{create:true})}catch(e){return say("No se guardó. Elige una carpeta normal, por ejemplo una nueva en el Escritorio.")}}
  const write=async(sub,name,data)=>{
+  if(window.nativeWrite)return nativeWrite("WAV",base()+"_KIT/"+sub+"/"+name,data);
   if(!kit){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([data]));a.download=name;a.click();return wait()}
   const dir=await kit.getDirectoryHandle(sub,{create:true}),h=await dir.getFileHandle(name,{create:true}),w=await h.createWritable();await w.write(data);await w.close()};
  try{
@@ -676,6 +678,14 @@ if(window.__JUCE__){
  const mo=document.createElement("button");document.querySelector("header").append(mo);
  const moText=()=>{mo.textContent="Salidas al mixer: "+(S.multi?"ON":"OFF");mo.className=S.multi?"on":""};
  mo.onclick=()=>{S.multi=!S.multi;moText()};moText();
+ /* exportar a las carpetas elegidas, no a Descargas */
+ window.nativeWrite=async(kind,path,data)=>{const u=new Uint8Array(data.arrayBuffer?await data.arrayBuffer():data);
+  let t="";for(let j=0;j<u.length;j+=32768)t+=String.fromCharCode(...u.subarray(j,j+32768));call("writeFile",kind,path,btoa(t))};
+ save=async(name,data)=>{if(SINK)return SINK(name,data);await nativeWrite(name.endsWith(".mid")?"MIDI":window.KIND||"WAV",name,data)};
+ const rowX=document.createElement("div");$("msg").before(rowX);
+ const btns=["MIDI","Stems","WAV"].map(k=>{const b=el("button","",rowX,"Carpeta "+k);b.onclick=()=>call("chooseExport",k);return[k,b]});
+ window.showPaths=async()=>{const p=await(await get("/paths.json")).json();btns.forEach(([k,b])=>{b.textContent="📁 "+k+": "+p[k].split(/[\\/]/).pop();b.title=p[k]})};
+ showPaths();
  const sent=Array(10).fill(null);let last="",lastUi="";
  const sync=()=>{
   moText();
