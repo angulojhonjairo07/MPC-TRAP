@@ -691,6 +691,22 @@ main>section{min-height:0;overflow:hidden}main>section:nth-of-type(2){overflow:a
 #inst{margin:2px 0!important}#inst .slot{display:flex;gap:2px;justify-content:center;align-items:center;flex-wrap:wrap;padding:1px;font-size:10px}
 </style>
 <script>
+/* VARIACIÓN: cambios pequeños de hi-hat y kick, y redoble al final */
+let varBase=null,varLast="";
+el("button","",ab,"✦ Variación").onclick=()=>{
+ if(JSON.stringify(P)!==varLast)varBase=structuredClone(P); /* siempre parte de tu patrón, no de la variación anterior */
+ P=structuredClone(varBase);const R=Math.random,hit_=(v,r=1)=>({v,r,n:0,o:0});
+ for(let s=0;s<S.len;s++){
+  const fill=s%32>=16; /* compases 2 y 4 */
+  if(P[2][s]&&fill){if(R()<.08)P[2][s]=0;else if(R()<.08){P[2][s]={...P[2][s],r:2+(R()*2|0)};delete P[2][s].m}}
+  if(s%16&&s%2==0&&fill&&!P[4][s]){if(P[0][s]){if(R()<.2)P[0][s]=0}else if(R()<.05&&!P[1][s])P[0][s]=hit_(.75)}
+ }
+ const end=S.len-4,t=P[6].some(Boolean)&&R()<.5?6:1;
+ [end,end+2,end+3].forEach((s,j)=>{if(R()<.85)P[t][s]=hit_(.45+j*.2,j==2?2:1)});
+ varLast=JSON.stringify(P);draw();say("Variación lista. Si no te gusta, pulsa otra vez o usa Deshacer.");
+};
+</script>
+<script>
 /* AUTONIVEL: volumen objetivo (dB) por género y pista */
 const TARGET=[[-10,-11,-22,-21,-14,-18,-18,-24,-19,-19],[-10,-12,-21,-22,-9,-19,-19,-25,-20,-20],[-10,-11,-19,-21,-13,-19,-17,-24,-20,-20]];
 function loud(b){const d=b.getChannelData(0),w=b.sampleRate*.05|0;let best=0;
@@ -779,6 +795,28 @@ if(window.__JUCE__){
  const btns=["MIDI","Stems","WAV"].map(k=>{const b=el("button","",rowX,"Carpeta "+k);b.onclick=()=>call("chooseExport",k);return[k,b]});
  window.showPaths=async()=>{const p=await(await get("/paths.json")).json();btns.forEach(([k,b])=>{b.textContent="📁 "+k+": "+p[k].split(/[\\/]/).pop();b.title=p[k]})};
  showPaths();
+ /* grabar desde los pads */
+ const rec=el("button","",$("play").parentNode,"● Grabar");let recOn=false;
+ rec.onclick=()=>{recOn=!recOn;rec.className=recOn?"m on":"";call("record",recOn);say(recOn?"Grabando: dale Play y toca los pads.":"Grabación detenida.")};
+ call("record",false);
+ window.recHit=(t,s,v,n)=>{
+  let p=P,at=s%S.len;if(S.song){p=getPart(arr()[(s/64|0)%arr().length]);at=s%64}
+  p[t][at]={v,r:1,n,o:0};S.sel=t;draw();
+ };
+ /* arrastrar audio a la playlist */
+ const dragger=(parent,text,mode,track)=>{const b=el("button","",parent,text);b.onmousedown=()=>call("dragAudio",mode,track,reps(),base());return b};
+ dragger($("play").parentNode,"⇲ Arrastrar MEZCLA",0,0).style.borderColor="#FF9F1C";
+ dragger($("play").parentNode,"⇲ Arrastrar STEMS",1,0).style.borderColor="#00F5D4";
+ [...$("inst").children].forEach((d,i)=>dragger(d,"⇲",2,i).title="Arrastrar este sonido como audio");
+ /* exportar los sonidos cargados */
+ el("button","",$("xmix").parentNode,"Exportar sonidos").onclick=async()=>{
+  let n=0;
+  for(const [i,c] of ch.entries())if(c.buf){
+   const rate=2**((c.tune||0)/12),o=new OfflineAudioContext(2,Math.ceil(c.buf.duration/rate*44100),44100),src=o.createBufferSource();
+   src.buffer=c.buf;src.playbackRate.value=rate;src.connect(o.destination);src.start();const b=await o.startRendering();
+   await nativeWrite("WAV","Sonidos/"+String(i+1).padStart(2,"0")+"_"+NAMES[i]+".wav",wav([b.getChannelData(0),b.getChannelData(1)]));n++}
+  say(n?n+" sonidos exportados en la carpeta WAV/Sonidos.":"No hay sonidos cargados.");
+ };
  const sent=Array(10).fill(null);
  /* presets propios: patrón, sonidos y ajustes en un solo archivo */
  const box=document.createElement("div"),pl=el("select","",box),pn=el("input","",box);

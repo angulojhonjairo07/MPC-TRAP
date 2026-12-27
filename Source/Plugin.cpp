@@ -9,6 +9,7 @@ struct Pattern { double bpm = 100, len = 32; bool sync = true, multi = false; fl
 struct Sample { juce::AudioBuffer<float> data; double rate = 44100; };
 struct Voice { bool on = false; double pos = 0, inc = 1; float vel = 0; };
 struct Trigger { int offset, track; float vel, semi; };
+struct Hit { int track, step; float vel, semi; };
 
 class Processor : public juce::AudioProcessor
 {
@@ -16,6 +17,7 @@ public:
     Processor() : AudioProcessor(buses())
     {
         triggers.reserve(2048);
+        recorded.reserve(256);
         const auto size = juce::StringArray::fromTokens(setting("tam_tb.txt").loadFileAsString(), " ", "");
         if (size.size() == 2) { editorW = size[0].getIntValue(); editorH = size[1].getIntValue(); }
     }
@@ -54,6 +56,87 @@ public:
         for (auto& set : layout.outputBuses)
             if (! set.isDisabled() && set != juce::AudioChannelSet::stereo()) return false;
         return true;
+    }
+
+    std::atomic<bool> recording { false };
+    std::vector<Hit> takeRecorded()
+    {
+        std::vector<Hit> out;
+        out.reserve(256);
+        const juce::SpinLock::ScopedLockType l(lock);
+        out.insert(out.end(), recorded.begin(), recorded.end());
+        recorded.clear();
+        return out;
+    }
+
+    // audio de cada pista (vacío si no suena), igual que la reproducción
+    std::vector<juce::AudioBuffer<float>> renderTracks(int reps)
+    {
+        std::vector<juce::AudioBuffer<float>> result((size_t) kTracks);
+        const double bpm = (pattern.sync && hostBpm > 0) ? hostBpm.load() : pattern.bpm;
+        const double inc = bpm * 4.0 / 60.0 / sampleRate, len = pattern.len;
+        const double maxLate = pattern.hum * 0.012 * bpm * 4.0 / 60.0;
+        const int total = (int) (len * reps / inc + 2.0 * sampleRate);
+        const float k = 1.0f + pattern.punch * 5.0f;
+
+        auto hitsOf = [&](int t)
+        {
+            std::vector<Trigger> list;
+            const auto& events = pattern.tracks[t].events;
+            for (int c = 0; c < reps; ++c)
+                for (int i = 0; i < (int) events.size(); ++i)
+                {
+                    const auto& e = events[(size_t) i];
+                    const double when = e.pos + c * len + noise(t, i, c) * maxLate;
+                    const float softer = 1.0f - (float) noise(t + 31, i, c) * 0.3f * pattern.hum;
+                    list.push_back({ (int) (when / inc), t, e.vel * softer, e.semi });
+                }
+            std::sort(list.begin(), list.end(), [](const Trigger& x, const Trigger& y) { return x.offset < y.offset; });
+            return list;
+        };
+
+        for (int t = 0; t < kTracks; ++t)
+        {
+            const auto list = hitsOf(t);
+            if (list.empty() || ! samples[t] || pattern.tracks[t].gain <= 0) continue;
+            const auto cuts = t == 3 ? hitsOf(2) : std::vector<Trigger>();
+            auto& out = result[(size_t) t];
+            out.setSize(2, total);
+            out.clear();
+            const auto& data = samples[t]->data;
+            const float pan = pattern.tracks[t].pan;
+            Voice v;
+            size_t next = 0, cut = 0;
+            for (int n = 0; n < total; ++n)
+            {
+                for (; cut < cuts.size() && cuts[cut].offset <= n; ++cut) v.on = false;
+                for (; next < list.size() && list[next].offset <= n; ++next)
+                    v = { true, 0.0, std::pow(2.0, list[next].semi / 12.0) * samples[t]->rate / sampleRate, list[next].vel };
+                if (! v.on) continue;
+                const int i = (int) v.pos;
+                if (i + 1 >= data.getNumSamples()) { v.on = false; continue; }
+                const float frac = (float) (v.pos - i);
+                for (int c = 0; c < 2; ++c)
+                {
+                    float x = (data.getSample(c, i) * (1.0f - frac) + data.getSample(c, i + 1) * frac) * v.vel * pattern.tracks[t].gain;
+                    if (t == 4) x = std::tanh(k * x) / std::tanh(k);
+                    out.setSample(c, n, x * juce::jmin(1.0f, c == 0 ? 1.0f - pan : 1.0f + pan));
+                }
+                v.pos += v.inc;
+            }
+        }
+        return result;
+    }
+    bool writeWav(const juce::File& file, const juce::AudioBuffer<float>& buffer)
+    {
+        file.getParentDirectory().createDirectory();
+        auto stream = file.createOutputStream();
+        if (stream == nullptr) return false;
+        juce::WavAudioFormat format;
+        std::unique_ptr<juce::AudioFormatWriter> writer(format.createWriterFor(stream.get(), sampleRate, 2, 24, {}, 0));
+        if (writer == nullptr) return false;
+        stream.release();
+        return writer->writeFromAudioSampleBuffer(buffer, 0, buffer.getNumSamples());
     }
 
     std::atomic<int> step { -1 };
@@ -191,6 +274,12 @@ public:
             const double maxLate = pattern.hum * 0.012 * bpm * 4.0 / 60.0;   // hasta 12 ms
             clock = b;
             step = (int) std::fmod(a, len);
+            // hasta aquí solo están los golpes de los pads: se graban ajustados a 1/16
+            if (recording)
+                for (const auto& tr : triggers)
+                    if (recorded.size() < recorded.capacity())
+                        recorded.push_back({ tr.track, (int) (std::llround(a + tr.offset * inc) % (long long) len),
+                                             tr.vel, tr.semi - pattern.tracks[tr.track].tune });
             for (int t = 0; t < kTracks; ++t)
             {
                 const auto& events = pattern.tracks[t].events;
@@ -295,6 +384,7 @@ private:
     std::unique_ptr<Sample> samples[kTracks];
     Voice voices[kTracks];
     std::vector<Trigger> triggers;
+    std::vector<Hit> recorded;
     double sampleRate = 44100, clock = 0;
 };
 
@@ -394,6 +484,39 @@ private:
                 web.evaluateJavascript("showPresets()");
                 done({});
             })
+            .withNativeFunction("record", [this](const Args& a, Done done) { proc.recording = (bool) a[0]; done({}); })
+            .withNativeFunction("dragAudio", [this](const Args& a, Done done)
+            {
+                // modo 0 = mezcla, 1 = stems, 2 = una pista
+                const int mode = a[0], only = a[1];
+                const auto base = juce::File::createLegalFileName(a[3].toString());
+                auto tracks = proc.renderTracks(juce::jlimit(1, 8, (int) a[2]));
+                int total = 0; float peak = 0;
+                for (auto& b : tracks) total = juce::jmax(total, b.getNumSamples());
+                juce::AudioBuffer<float> mix(2, total);
+                mix.clear();
+                for (auto& b : tracks)
+                    for (int c = 0; c < b.getNumChannels() && b.getNumSamples() > 0; ++c)
+                        mix.addFrom(c, 0, b, c, 0, b.getNumSamples());
+                if (total > 0) peak = mix.getMagnitude(0, total);
+                const float gain = peak > 0.98f ? 0.98f / peak : 1.0f;
+                juce::StringArray files;
+                const char* names[] = { "KICK", "SNARE", "HIHAT", "OPENHAT", "808", "PERC", "RIM", "SHAKER", "PERC2", "PERC3" };
+                auto write = [&](juce::AudioBuffer<float>& b, const juce::String& kind, const juce::String& name)
+                {
+                    if (b.getNumSamples() == 0) return;
+                    b.applyGain(gain);
+                    auto file = Processor::exportDir(kind).getChildFile(name).getNonexistentSibling();
+                    if (proc.writeWav(file, b)) files.add(file.getFullPathName());
+                };
+                if (mode == 0 && peak > 0) write(mix, "WAV", base + "_MIX.wav");
+                for (int t = 0; t < kTracks; ++t)
+                    if (mode == 1 || (mode == 2 && t == only))
+                        write(tracks[(size_t) t], "Stems", base + "_" + juce::String(t + 1).paddedLeft('0', 2) + "_" + names[t] + ".wav");
+                if (files.isEmpty()) web.evaluateJavascript("say('No hay audio para arrastrar: revisa sample y notas.')");
+                else juce::DragAndDropContainer::performExternalDragDropOfFiles(files, false, this);
+                done({});
+            })
             .withNativeFunction("save", [this](const Args& a, Done done) { { const juce::ScopedLock sl(proc.stateLock); proc.uiState = a[0].toString(); } done({}); })
             .withNativeFunction("resize", [this](const Args& a, Done done)
             {
@@ -485,6 +608,9 @@ private:
     {
         const int s = proc.step;
         if (s != lastStep) { lastStep = s; web.evaluateJavascript("mark(" + juce::String(s) + ")"); }
+        for (const auto& r : proc.takeRecorded())
+            web.evaluateJavascript("recHit(" + juce::String(r.track) + "," + juce::String(r.step) + ","
+                                   + juce::String(r.vel, 3) + "," + juce::String(r.semi) + ")");
         const double h = proc.hostBpm;
         if (h > 0) web.evaluateJavascript("if(S.sync&&S.bpm!==" + juce::String(h) + ")setBpm(" + juce::String(h) + ")");
     }
