@@ -152,7 +152,7 @@ const ch=NAMES.map((n,i)=>{
  const g=AC.createGain(),p=AC.createStereoPanner();p.pan.value=[0,0,.25,-.25,0,.4,-.35,.35,-.5,.5][i];
  if(i==4){g.connect(shaper);shaper.connect(p)}else g.connect(p);
  p.connect(master);
- return{g,pan:p.pan.value,buf:null,file:"(vacío)",vol:.8,s:false,m:false,last:null};
+ return{g,pn:p,pan:p.pan.value,buf:null,file:"(vacío)",vol:.8,s:false,m:false,last:null};
 });
 const S={genre:2,len:32,bpm:100,sel:0,tab:2,sw:.2,punch:.5,hum:.15,master:.8,sync:true,open:null,scroll:104,page:0,grid:[],scrollX:0};
 let P,lib=[],preview=null,playing=false,step=0,next=0,timer;
@@ -270,7 +270,7 @@ const many=(n,fn)=>Array.from({length:n},(_,k)=>fn(k));
 const PACKS=[many(200,k=>build(0,k)),[...many(200,buildTrap),...many(100,buildATL)],[...many(100,buildPR),...many(100,k=>build(2,k+100)),...many(100,buildClave)]];
 
 const audible=i=>ch.some(c=>c.s)?ch[i].s&&!ch[i].m:!ch[i].m;
-function mix(){ch.forEach((c,i)=>c.g.gain.value=audible(i)?c.vol*(i==4?1+S.punch*.5:1):0);
+function mix(){ch.forEach((c,i)=>c.g.gain.value=audible(i)?c.vol*(window.lvl?lvl(i):1)*(i==4?1+S.punch*.5:1):0);
  master.gain.value=S.master;
  const k=1+S.punch*5;shaper.curve=Float32Array.from({length:513},(_,i)=>Math.tanh(k*(i/256-1))/Math.tanh(k))}
 /* posiciones de los golpes dentro de un paso de 1/16 */
@@ -364,9 +364,11 @@ function draw(){
   const cv=el("canvas","",sl);cv.width=90;cv.height=30;wave(cv,c.buf,COL[i]);
   el("div","",sl,c.file).title=c.file;
   const rb=el("button","pick",sl,"⚄ Random");rb.disabled=!lib.length;rb.onclick=e=>{e.stopPropagation();randomOne(i)};
+  el("button","pick",sl,"⚙ Editar").onclick=e=>{e.stopPropagation();edit(i)};
+  el("button","pick"+(c.lock?" on":""),sl,c.lock?"🔒 Fijo":"🔓 Libre").onclick=e=>{e.stopPropagation();c.lock=!c.lock;draw()};
   vk(sl,i);el("br","",sl);sm(sl,i);
  });
- drawVel();
+ drawVel();mix();
 }
 function drawVel(){$("vel").innerHTML=P[S.sel].slice(off(),end()).map(x=>`<b style="height:${x?x.v*100:2}%"></b>`).join("")}
 function vel(e){const r=$("vel").getBoundingClientRect(),x=P[S.sel][off()+Math.floor((e.clientX-r.left)/r.width*(end()-off()))];
@@ -449,6 +451,7 @@ const cat=f=>(CATS.find(c=>c[1].test(f.name))||CATS.find(c=>c[1].test(f.webkitRe
 const isOpen=f=>/open|(^|[^a-z])oh([^a-z]|$)/i.test(f.name);
 /* cambia solo el sonido de un canal por otro de su mismo tipo */
 async function randomOne(i){
+ if(ch[i].lock)return say(NAMES[i]+" tiene candado. Quítalo para cambiarlo.");
  const want=["KICKS","SNARES","HI-HATS","HI-HATS","808s","PERC","RIM","SHAKER","PERC","PERC"][i];
  let pool=lib.filter(f=>cat(f)==want);
  if(i==2){const c=pool.filter(f=>!isOpen(f));if(c.length)pool=c}
@@ -461,6 +464,7 @@ async function randomOne(i){
 async function auto(random){
  const want=["KICKS","SNARES","HI-HATS","HI-HATS","808s","PERC","RIM","SHAKER","PERC","PERC"],empty=[];
  for(let i=0;i<10;i++){
+  if(ch[i].lock)continue;
   let pool=lib.filter(f=>cat(f)==want[i]);
   if(i==2){const c=pool.filter(f=>!isOpen(f));if(c.length)pool=c}
   if(i==3){const o=pool.filter(isOpen);if(o.length)pool=o}
@@ -482,7 +486,7 @@ function root(b){
   const p=.5*(c[l-1]-c[l+1])/((c[l-1]-2*c[l]+c[l+1])||1);return 69+12*Math.log2(sr/(l+p)/440)}
  return null;
 }
-async function assign(f,i){const b=await decode(f);if(!b)return;ch[i].buf=b;ch[i].src=f;ch[i].file=f.name;ch[i].tune=0;
+async function assign(f,i){const b=await decode(f);if(!b)return;ch[i].src=f;ch[i].raw=b;ch[i].rawSrc=f;ch[i].buf=window.shape?shape(b,ch[i].fx):b;ch[i].file=f.name;ch[i].tune=0;
  if(i==4){const m=root(b);if(m==null)say("No pude detectar la nota de "+f.name+"; queda sin afinar.");else{const pc=(m%12+12)%12,t=pc>6?12-pc:-pc;ch[i].tune=t;ch[i].file=f.name+" → C ("+(t>0?"+":"")+t.toFixed(1)+" st)";say("808 afinado: "+ch[i].file)}}
  select(i)}
 async function listen(f){const b=f?await decode(f):preview;if(!b)return;AC.resume();preview=b;wave($("wave"),b,"#00F5D4");
@@ -507,7 +511,7 @@ function useFolder(i){
  if(cur<0)el("option","",sel,"Sin carpetas").value=-1;sel.value=cur;tree();draw();
 }
 $("fold").onchange=e=>useFolder(+e.target.value);
-$("useall").onclick=()=>{if(!lib.length)return say("Primero agrega una carpeta.");stop();ch.forEach(c=>{c.buf=null;c.file="(vacío)";c.tune=0});auto()};
+$("useall").onclick=()=>{if(!lib.length)return say("Primero agrega una carpeta.");stop();ch.forEach(c=>{if(!c.lock){c.buf=null;c.file="(vacío)";c.tune=0}});auto()};
 $("delf").onclick=()=>{if(cur>=0){folders.splice(cur,1);useFolder(0)}};
 $("dir").onchange=e=>{const files=[...e.target.files].filter(f=>/\.(wav|mp3|ogg|flac|aiff?)$/i.test(f.name));e.target.value="";
  if(!files.length)return say("Esa carpeta no tiene audios.");
@@ -552,7 +556,7 @@ function events(i){
 function stem(i){
  const sr=44100,dur=S.len*reps()*15/S.bpm+2,o=new OfflineAudioContext(2,Math.ceil(dur*sr),sr);
  const g=o.createGain(),p=o.createStereoPanner(),m=o.createGain();
- g.gain.value=ch[i].vol*(i==4?1+S.punch*.5:1);p.pan.value=ch[i].pan;m.gain.value=S.master;
+ g.gain.value=ch[i].vol*lvl(i)*(i==4?1+S.punch*.5:1);p.pan.value=ch[i].pan;m.gain.value=S.master;
  if(i==4){const w=o.createWaveShaper();w.curve=shaper.curve;g.connect(w);w.connect(p)}else g.connect(p);
  p.connect(m);m.connect(o.destination);
  const cuts=(i==3?[...events(2),...events(3)]:events(i)).map(e=>e.t).sort((a,b)=>a-b);
@@ -649,6 +653,57 @@ const draw0=draw;let lastOpen=S.open;draw=()=>{draw0();if(S.open!==lastOpen){las
 addEventListener("resize",fit);fit();
 </script>
 <script>
+/* AUTONIVEL: volumen objetivo (dB) por género y pista */
+const TARGET=[[-10,-11,-22,-21,-14,-18,-18,-24,-19,-19],[-10,-12,-21,-22,-9,-19,-19,-25,-20,-20],[-10,-11,-19,-21,-13,-19,-17,-24,-20,-20]];
+function loud(b){const d=b.getChannelData(0),w=b.sampleRate*.05|0;let best=0;
+ for(let a=0;a<d.length;a+=w){let e=0;for(let j=a;j<a+w&&j<d.length;j++)e+=d[j]*d[j];best=Math.max(best,e/w)}
+ return 10*Math.log10(best||1e-9)}
+function lvl(i){const c=ch[i];if(S.auto===false||!c.buf)return 1;if(c.measured!==c.buf){c.measured=c.buf;c.db=loud(c.buf)}
+ return Math.max(.1,Math.min(4,10**((TARGET[S.genre][i]-c.db)/20)))}
+
+/* EDITOR por sonido: el resultado se escribe en el propio sample */
+const DEF={a:0,d:.5,s:1,r:0,len:1,pitch:0,lp:20000,hp:20};
+const CTRL=[["a","Ataque (s)",0,.5,.005],["d","Decaimiento (s)",.01,2,.01],["s","Sustain",0,1,.01],["r","Release (s)",0,1,.01],
+ ["len","Duración",.05,1,.01],["pitch","Tono (st)",-12,12,1],["lp","Filtro agudos (Hz)",200,20000,100],["hp","Filtro graves (Hz)",20,2000,10],["pan","Paneo",-1,1,.05]];
+function shape(raw,fx){
+ const f={...DEF,...fx};if(Object.keys(DEF).every(k=>f[k]===DEF[k]))return raw;
+ const sr=raw.sampleRate,rate=2**(f.pitch/12),n=Math.max(64,Math.floor(raw.length/rate*f.len)),out=AC.createBuffer(raw.numberOfChannels,n,sr);
+ const kl=1-Math.exp(-2*Math.PI*f.lp/sr),kh=1-Math.exp(-2*Math.PI*f.hp/sr),A=f.a*sr,D=f.d*sr,R=Math.max(64,f.r*sr);
+ for(let c=0;c<raw.numberOfChannels;c++){const x=raw.getChannelData(c),y=out.getChannelData(c);let l=0,h=0;
+  for(let j=0;j<n;j++){const p=j*rate,q=p|0;let v=x[q]+((x[q+1]||0)-x[q])*(p-q);
+   if(f.lp<20000){l+=kl*(v-l);v=l}if(f.hp>20){h+=kh*(v-h);v-=h}
+   const env=j<A?j/A:1-(1-f.s)*Math.min(1,(j-A)/D);y[j]=v*env*Math.min(1,(n-j)/R)}}
+ return out;
+}
+async function applyFx(i){
+ const c=ch[i];if(!c.buf)return;
+ if(!c.raw||c.rawSrc!==c.src){c.raw=c.src?await decode(c.src):c.buf;c.rawSrc=c.src}
+ if(c.raw){c.buf=shape(c.raw,c.fx);if(S.sel==i)preview=c.buf;draw()}
+}
+const panel=document.createElement("div");panel.id="fx";panel.hidden=true;document.body.append(panel);
+function edit(i){
+ const c=ch[i];c.fx={...DEF,...c.fx};panel.innerHTML="";panel.hidden=false;
+ el("b","",panel,NAMES[i]+" · "+c.file).style.color=COL[i];
+ CTRL.forEach(([k,label,min,max,st])=>{
+  const row=el("label","",panel),t=el("span","",row,label),r=el("input","",row),o=el("span","",row);
+  Object.assign(r,{type:"range",min,max,step:st});r.value=k=="pan"?c.pan:c.fx[k];o.textContent=r.value;
+  r.oninput=()=>{o.textContent=r.value;if(k=="pan"){c.pan=+r.value;if(c.pn)c.pn.pan.value=c.pan}};
+  r.onchange=async()=>{if(k!="pan"){c.fx[k]=+r.value;await applyFx(i)}};
+ });
+ el("button","",panel,"▶ Escuchar").onclick=()=>{AC.resume();hit(i,AC.currentTime,.9)};
+ el("button","",panel,"Restablecer").onclick=async()=>{c.fx={...DEF};await applyFx(i);edit(i)};
+ el("button","",panel,"Cerrar").onclick=()=>panel.hidden=true;
+}
+const al=el("button","",document.querySelector("footer"),"");
+const alText=()=>{al.textContent="Autonivel: "+(S.auto===false?"OFF":"ON");al.className=S.auto===false?"":"on"};
+al.onclick=()=>{S.auto=S.auto===false;alText();mix()};alText();setInterval(alText,500);
+draw();
+</script>
+<style>
+#fx{position:fixed;right:10px;top:10px;width:330px;max-height:92vh;overflow:auto;z-index:8;background:#171a1df5;border:1px solid var(--c);border-radius:8px;padding:10px;box-shadow:0 8px 30px #000a}
+#fx[hidden]{display:none}#fx label{display:grid;grid-template-columns:120px 1fr 46px;gap:6px;align-items:center;margin:5px 0}#fx input{padding:0}#fx button{margin:4px 4px 0 0}
+</style>
+<script>
 /* Puente con C++: audio, carpetas, estado y tamaño */
 if(window.__JUCE__){
  const call=(name,...params)=>window.__JUCE__.backend.emitEvent("__juce__invoke",{name,params,resultId:0});
@@ -667,9 +722,9 @@ if(window.__JUCE__){
   useFolder(sel<0?folders.length-1:sel);if(fill&&!ch.some(c=>c.buf))auto();
  };
  const state=()=>JSON.stringify({multi:!!S.multi,bpm:S.bpm,len:S.len,sync:S.sync,punch:S.punch,t:ch.map((c,i)=>({
-  g:audible(i)?c.vol*(i==4?1+S.punch*.5:1)*S.master:0,p:c.pan,
+  g:audible(i)?c.vol*lvl(i)*(i==4?1+S.punch*.5:1)*S.master:0,p:c.pan,
   e:P[i].slice(0,S.len).flatMap((x,s)=>x?hits(x).map((f,k)=>[(s+(!x.o&&s%2?S.sw/3:0)+f)%S.len,x.v*(k?.8:1),x.n+(c.tune||0)]):[])}))});
- const ui=()=>JSON.stringify({S,P,folder:cur,ch:ch.map(c=>({file:c.file,tune:c.tune||0,vol:c.vol,s:c.s,m:c.m,path:c.src?c.src.webkitRelativePath:""}))});
+ const ui=()=>JSON.stringify({S,P,folder:cur,ch:ch.map(c=>({file:c.file,lock:!!c.lock,fx:c.fx,pan:c.pan,tune:c.tune||0,vol:c.vol,s:c.s,m:c.m,path:c.src?c.src.webkitRelativePath:""}))});
  const pcm=b=>{const l=b.getChannelData(0),r=b.getChannelData(b.numberOfChannels>1?1:0),a=new Int16Array(b.length*2);
   for(let j=0;j<b.length;j++){a[2*j]=Math.max(-1,Math.min(1,l[j]))*32767;a[2*j+1]=Math.max(-1,Math.min(1,r[j]))*32767}
   const u=new Uint8Array(a.buffer);let t="";for(let j=0;j<u.length;j+=32768)t+=String.fromCharCode(...u.subarray(j,j+32768));return btoa(t)};
@@ -686,7 +741,35 @@ if(window.__JUCE__){
  const btns=["MIDI","Stems","WAV"].map(k=>{const b=el("button","",rowX,"Carpeta "+k);b.onclick=()=>call("chooseExport",k);return[k,b]});
  window.showPaths=async()=>{const p=await(await get("/paths.json")).json();btns.forEach(([k,b])=>{b.textContent="📁 "+k+": "+p[k].split(/[\\/]/).pop();b.title=p[k]})};
  showPaths();
- const sent=Array(10).fill(null);let last="",lastUi="";
+ const sent=Array(10).fill(null);
+ /* presets propios: patrón, sonidos y ajustes en un solo archivo */
+ const box=document.createElement("div"),pl=el("select","",box),pn=el("input","",box);
+ pl.style.cssText="background:#202428;color:inherit";pn.placeholder="Nombre del preset";pn.style.width="130px";
+ document.querySelector("header").append(box);
+ el("button","",box,"Guardar preset").onclick=()=>{
+  const name=pn.value.trim();if(!name)return say("Escribe un nombre para el preset.");
+  call("savePreset",name,JSON.stringify({S,P,ch:ch.map(c=>({file:c.file,lock:!!c.lock,tune:c.tune||0,vol:c.vol,s:c.s,m:c.m,fx:c.fx,pan:c.pan,
+   path:c.src?c.src.webkitRelativePath:"",rate:c.buf?c.buf.sampleRate:44100,data:c.buf?pcm(c.buf):""}))}));
+ };
+ el("button","",box,"Borrar").onclick=()=>{if(pl.value!=="")call("deletePreset",+pl.value)};
+ window.showPresets=async()=>{const names=await(await get("/presets.json")).json();pl.innerHTML="";
+  el("option","",pl,"Mis presets ("+names.length+")").value="";names.forEach((n,i)=>el("option","",pl,n).value=i)};
+ pl.onchange=async()=>{
+  if(pl.value==="")return;
+  try{
+   const u=await(await get("/preset/"+pl.value)).json(),all=folders.flatMap(f=>f.files),multi=S.multi;
+   pn.value=pl.options[pl.selectedIndex].textContent;
+   Object.assign(S,u.S,{multi,open:null});P=u.P;
+   u.ch.forEach((c,i)=>{const src=all.find(f=>f.webkitRelativePath==c.path),buf=c.data?unpack(c):null;
+    /* sin el archivo original, el sonido ya procesado pasa a ser la base */
+    Object.assign(ch[i],{lock:c.lock,file:c.file,tune:c.tune,vol:c.vol,s:c.s,m:c.m,pan:c.pan,fx:src?c.fx:{},src,buf,raw:src?null:buf,rawSrc:src});
+    if(ch[i].pn)ch[i].pn.pan.value=c.pan});
+   pages();setBpm(S.bpm);$("sync").classList.toggle("on",S.sync);
+   for(const k of ["sw","punch","hum","master"])$(k).style.setProperty("--v",S[k]);
+   preview=ch[S.sel].buf;mix();window.refreshUi();draw();fit();say("Preset cargado: "+pn.value);
+  }catch(e){say("No se pudo cargar el preset: "+e.message)}
+ };
+ showPresets();let last="",lastUi="";
  const sync=()=>{
   moText();
   ch.forEach((c,i)=>{if(c.buf!==sent[i]){sent[i]=c.buf;call("sample",i,c.buf?c.buf.sampleRate:44100,c.buf?pcm(c.buf):"")}});
@@ -700,7 +783,7 @@ if(window.__JUCE__){
    if(st.ui){
     const u=JSON.parse(st.ui);Object.assign(S,u.S);P=u.P;useFolder(u.folder);
     const all=folders.flatMap(f=>f.files);
-    u.ch.forEach((c,i)=>{const d=st.s[i];Object.assign(ch[i],{file:c.file,tune:c.tune,vol:c.vol,s:c.s,m:c.m,src:all.find(f=>f.webkitRelativePath==c.path)});
+    u.ch.forEach((c,i)=>{const d=st.s[i];Object.assign(ch[i],{lock:c.lock,fx:c.fx,pan:c.pan??ch[i].pan,file:c.file,tune:c.tune,vol:c.vol,s:c.s,m:c.m,src:all.find(f=>f.webkitRelativePath==c.path)});
      if(d.data){ch[i].buf=sent[i]=unpack(d)}});
     S.len=64;playing=st.play;pages();setBpm(S.bpm);$("sync").classList.toggle("on",S.sync);
     for(const [id,k] of [["sw","sw"],["punch","punch"],["hum","hum"],["master","master"]])$(id).style.setProperty("--v",S[k]);
@@ -715,5 +798,28 @@ if(window.__JUCE__){
  g.onpointerdown=e=>{st0=[e.screenX,e.screenY,innerWidth,innerHeight];g.setPointerCapture(e.pointerId)};
  g.onpointermove=e=>{if(g.hasPointerCapture(e.pointerId))call("resize",st0[2]+e.screenX-st0[0],st0[3]+e.screenY-st0[1])};
 }
+</script>
+<script>
+/* DESHACER / REHACER: guarda una foto cada vez que algo cambia */
+const ids=new WeakMap();let idN=0;const bid=b=>{if(!b)return 0;if(!ids.has(b))ids.set(b,++idN);return ids.get(b)};
+const KEYS=["buf","raw","rawSrc","src","file","tune","vol","pan","s","m","lock"];
+const snap=()=>({P:structuredClone(P),ch:ch.map(c=>({...Object.fromEntries(KEYS.map(k=>[k,c[k]])),fx:c.fx&&{...c.fx}}))});
+const sig=x=>JSON.stringify([x.P,x.ch.map(c=>[bid(c.buf),c.file,c.tune,c.vol,c.pan,c.s,c.m,!!c.lock,c.fx])]);
+let now_=null,held=false,undos=[],redos=[];
+const bar=document.createElement("div");document.querySelector("header").append(bar);
+const bu=el("button","",bar,"↶ Deshacer"),br=el("button","",bar,"↷ Rehacer");
+const btns=()=>{bu.disabled=!undos.length;br.disabled=!redos.length};btns();
+function record(){if(!now_||held)return;const x=snap();if(sig(x)===sig(now_))return;undos.push(now_);if(undos.length>50)undos.shift();now_=x;redos=[];btns()}
+function restore(x){
+ P=structuredClone(x.P);x.ch.forEach((c,i)=>{Object.assign(ch[i],c,{fx:c.fx&&{...c.fx}});if(ch[i].pn)ch[i].pn.pan.value=c.pan});
+ preview=ch[S.sel].buf;document.getElementById("fx").hidden=true;mix();draw();
+}
+function step_(from,to){record();if(!from.length)return;to.push(now_);now_=from.pop();restore(now_);btns()}
+bu.onclick=()=>step_(undos,redos);br.onclick=()=>step_(redos,undos);
+addEventListener("pointerdown",()=>{if(!now_)now_=snap();held=true},true);
+addEventListener("pointerup",()=>held=false,true);addEventListener("pointercancel",()=>held=false,true);
+addEventListener("keydown",e=>{if(!(e.ctrlKey||e.metaKey)||e.target.tagName=="INPUT")return;const k=e.key.toLowerCase();
+ if(k=="z"){e.preventDefault();(e.shiftKey?br:bu).click()}else if(k=="y"){e.preventDefault();br.click()}});
+setInterval(record,300);
 </script>
 </body></html>

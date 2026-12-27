@@ -25,6 +25,12 @@ public:
         dir.createDirectory();
         return dir.getChildFile(name);
     }
+    static juce::Array<juce::File> presetFiles()
+    {
+        auto list = setting("presets").findChildFiles(juce::File::findFiles, false, "*.json");
+        list.sort();
+        return list;
+    }
     // carpeta de exportación elegida para "MIDI", "Stems" o "WAV"
     static juce::File exportDir(const juce::String& kind)
     {
@@ -337,6 +343,23 @@ private:
                     });
                 done({});
             })
+            .withNativeFunction("savePreset", [this](const Args& a, Done done)
+            {
+                const auto name = juce::File::createLegalFileName(a[0].toString().trim());
+                const auto dir = Processor::setting("presets");
+                dir.createDirectory();
+                const bool ok = name.isNotEmpty() && dir.getChildFile(name + ".json").replaceWithText(a[1].toString());
+                web.evaluateJavascript(ok ? "showPresets();say('Preset guardado.')" : "say('No se pudo guardar el preset.')");
+                done({});
+            })
+            .withNativeFunction("deletePreset", [this](const Args& a, Done done)
+            {
+                const auto list = Processor::presetFiles();
+                const int i = (int) a[0];
+                if (juce::isPositiveAndBelow(i, list.size())) list[i].moveToTrash();
+                web.evaluateJavascript("showPresets()");
+                done({});
+            })
             .withNativeFunction("save", [this](const Args& a, Done done) { { const juce::ScopedLock sl(proc.stateLock); proc.uiState = a[0].toString(); } done({}); })
             .withNativeFunction("resize", [this](const Args& a, Done done)
             {
@@ -373,6 +396,19 @@ private:
                     return Web::Resource { { d, d + size }, type };
                 };
                 auto text = [&reply](const juce::String& t) { return reply(t.toRawUTF8(), t.getNumBytesAsUTF8(), "application/json"); };
+                if (url == "/presets.json")
+                {
+                    juce::Array<juce::var> names;
+                    for (auto& f : Processor::presetFiles()) names.add(f.getFileNameWithoutExtension());
+                    return text(juce::JSON::toString(juce::var(names), true));
+                }
+                if (url.startsWith("/preset/"))
+                {
+                    const auto list = Processor::presetFiles();
+                    const int i = url.substring(8).getIntValue();
+                    if (juce::isPositiveAndBelow(i, list.size())) return text(list[i].loadFileAsString());
+                    return std::nullopt;
+                }
                 if (url == "/paths.json")
                 {
                     auto* o = new juce::DynamicObject();
