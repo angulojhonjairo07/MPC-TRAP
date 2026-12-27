@@ -4,8 +4,8 @@
 
 constexpr int kTracks = 10;
 struct Event { double pos; float vel; float semi; };
-struct Track { float gain = 0, pan = 0; std::vector<Event> events; };
-struct Pattern { double bpm = 100, len = 32; bool sync = true, multi = false; float punch = 0.5f; Track tracks[kTracks]; };
+struct Track { float gain = 0, pan = 0, tune = 0; std::vector<Event> events; };
+struct Pattern { double bpm = 100, len = 32; bool sync = true, multi = false; float punch = 0.5f, hum = 0.0f; Track tracks[kTracks]; };
 struct Sample { juce::AudioBuffer<float> data; double rate = 44100; };
 struct Voice { bool on = false; double pos = 0, inc = 1; float vel = 0; };
 struct Trigger { int offset, track; float vel, semi; };
@@ -98,11 +98,11 @@ public:
         auto v = juce::JSON::parse(json);
         Pattern p;
         p.bpm = v["bpm"]; p.len = juce::jmax(1.0, (double) v["len"]);
-        p.sync = v["sync"]; p.multi = v["multi"]; p.punch = (float) v["punch"];
+        p.sync = v["sync"]; p.multi = v["multi"]; p.punch = (float) v["punch"]; p.hum = (float) v["hum"];
         for (int i = 0; i < kTracks; ++i)
         {
             auto t = v["t"][i];
-            p.tracks[i].gain = (float) t["g"]; p.tracks[i].pan = (float) t["p"];
+            p.tracks[i].gain = (float) t["g"]; p.tracks[i].tune = (float) t["u"]; p.tracks[i].pan = (float) t["p"];
             if (auto* list = t["e"].getArray())
                 for (auto& e : *list)
                     p.tracks[i].events.push_back({ (double) e[0], (float) e[1], (float) e[2] });
@@ -136,7 +136,15 @@ public:
     void prepareToPlay(double sr, int) override { sampleRate = sr; }
     void releaseResources() override {}
 
-    void processBlock(juce::AudioBuffer<float>& out, juce::MidiBuffer&) override
+    // número estable entre 0 y 1: el mismo golpe en la misma vuelta siempre da el mismo desfase
+    static double noise(int track, int index, long long cycle)
+    {
+        auto x = (uint32_t) (track * 73856093u) ^ (uint32_t) (index * 19349663u) ^ (uint32_t) (cycle * 83492791LL);
+        x ^= x >> 13; x *= 0x5bd1e995u; x ^= x >> 15;
+        return (x & 0xffffff) / 16777216.0;
+    }
+
+    void processBlock(juce::AudioBuffer<float>& out, juce::MidiBuffer& midi) override
     {
         juce::ScopedNoDenormals noDenormals;
         out.clear();
@@ -161,24 +169,49 @@ public:
         const int num = out.getNumSamples();
         triggers.clear();
 
+        // controlador MIDI: notas 36-45 = los 10 sonidos; 48-72 = 808 afinado (60 = tono original)
+        for (const auto item : midi)
+        {
+            const auto m = item.getMessage();
+            if (! m.isNoteOn()) continue;
+            const int note = m.getNoteNumber();
+            int t = -1; float semi = 0;
+            if (note >= 36 && note < 36 + kTracks) t = note - 36;
+            else if (note >= 48 && note <= 72) { t = 4; semi = (float) (note - 60); }
+            if (t >= 0 && triggers.size() < triggers.capacity())
+                triggers.push_back({ juce::jlimit(0, num - 1, item.samplePosition), t, m.getFloatVelocity(),
+                                     semi + pattern.tracks[t].tune });
+        }
+        midi.clear();
+
         if (hostPlaying || uiPlay)
         {
-            const double start = std::fmod(juce::jmax(0.0, hostPlaying ? ppq * 4.0 : clock), len);
-            clock = start + num * inc;
-            step = (int) start;
+            const double a = juce::jmax(0.0, hostPlaying ? ppq * 4.0 : clock);
+            const double b = a + num * inc;
+            const double maxLate = pattern.hum * 0.012 * bpm * 4.0 / 60.0;   // hasta 12 ms
+            clock = b;
+            step = (int) std::fmod(a, len);
             for (int t = 0; t < kTracks; ++t)
-                for (auto& e : pattern.tracks[t].events)
+            {
+                const auto& events = pattern.tracks[t].events;
+                for (int index = 0; index < (int) events.size(); ++index)
                 {
-                    double d = e.pos - start;
-                    if (d < -1.0e-9) d += len;
-                    const int offset = juce::jmax(0, (int) (d / inc));
-                    if (offset < num && triggers.size() < triggers.capacity())
-                        triggers.push_back({ offset, t, e.vel, e.semi });
+                    const auto& e = events[(size_t) index];
+                    const auto first = (long long) std::floor((a - e.pos - maxLate) / len);
+                    for (auto cycle = juce::jmax(0LL, first); cycle <= first + 2; ++cycle)
+                    {
+                        const double when = e.pos + cycle * len + noise(t, index, cycle) * maxLate;
+                        if (when < a - 1.0e-9 || when >= b - 1.0e-9) continue;
+                        const float softer = 1.0f - (float) noise(t + 31, index, cycle) * 0.3f * pattern.hum;
+                        if (triggers.size() < triggers.capacity())
+                            triggers.push_back({ juce::jlimit(0, num - 1, (int) ((when - a) / inc)), t, e.vel * softer, e.semi });
+                    }
                 }
-            std::sort(triggers.begin(), triggers.end(),
-                      [](const Trigger& a, const Trigger& b) { return a.offset < b.offset; });
+            }
         }
         else { clock = 0; step = -1; }
+        std::sort(triggers.begin(), triggers.end(),
+                  [](const Trigger& x, const Trigger& y) { return x.offset < y.offset; });
 
         // destino de cada pista: su propia salida o la mezcla principal
         float* dest[kTracks][2];
@@ -227,7 +260,7 @@ public:
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
     const juce::String getName() const override { return "DJ JHOON RITMOS TB"; }
-    bool acceptsMidi() const override { return false; }
+    bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     double getTailLengthSeconds() const override { return 2.0; }
     int getNumPrograms() override { return 1; }
@@ -349,7 +382,8 @@ private:
                 const auto dir = Processor::setting("presets");
                 dir.createDirectory();
                 const bool ok = name.isNotEmpty() && dir.getChildFile(name + ".json").replaceWithText(a[1].toString());
-                web.evaluateJavascript(ok ? "showPresets();say('Preset guardado.')" : "say('No se pudo guardar el preset.')");
+                const juce::String msg = (ok ? "Preset guardado: " : "No se pudo guardar el preset: ") + name;
+                web.evaluateJavascript("showPresets();say(" + juce::JSON::toString(juce::var(msg)) + ")");
                 done({});
             })
             .withNativeFunction("deletePreset", [this](const Args& a, Done done)

@@ -7,7 +7,7 @@ FetchContent_MakeAvailable(JUCE)
 juce_add_plugin(RitmosTB
   PRODUCT_NAME "DJ JHOON RITMOS TB" COMPANY_NAME "DJ JHOON"
   PLUGIN_MANUFACTURER_CODE Djjh PLUGIN_CODE Djtb
-  FORMATS VST3 Standalone IS_SYNTH TRUE NEEDS_WEBVIEW2 TRUE
+  FORMATS VST3 Standalone IS_SYNTH TRUE NEEDS_MIDI_INPUT TRUE NEEDS_WEBVIEW2 TRUE
   VST3_CATEGORIES Instrument Drum)
 juce_add_binary_data(UiData SOURCES ui/index.html)
 target_sources(RitmosTB PRIVATE Source/Plugin.cpp)
