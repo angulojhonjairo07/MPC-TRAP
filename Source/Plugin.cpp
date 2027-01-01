@@ -1,6 +1,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <juce_gui_extra/juce_gui_extra.h>
 #include <BinaryData.h>
+#include <map>
 
 constexpr int kTracks = 16;
 struct Event { double pos; float vel; float semi; };
@@ -26,6 +27,33 @@ public:
         auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("DJ JHOON");
         dir.createDirectory();
         return dir.getChildFile(name);
+    }
+    using MidiGroups = std::vector<std::pair<juce::String, juce::Array<juce::File>>>;
+    // carpetas y archivos MIDI del usuario, agrupados por carpeta
+    static MidiGroups midiGroups()
+    {
+        juce::StringArray paths;
+        paths.addLines(setting("midi_tb.txt").loadFileAsString());
+        paths.removeEmptyStrings();
+        std::map<juce::String, juce::Array<juce::File>> groups;
+        for (auto& path : paths)
+        {
+            const juce::File item(path);
+            if (item.isDirectory())
+            {
+                for (auto& f : item.findChildFiles(juce::File::findFiles, true, "*.mid;*.midi"))
+                {
+                    const auto parent = f.getParentDirectory();
+                    auto name = item.getFileName();
+                    if (parent != item) name << " / " << parent.getRelativePathFrom(item).replaceCharacter('\\', '/');
+                    groups[name].add(f);
+                }
+            }
+            else if (item.existsAsFile()) groups["Archivos sueltos"].add(item);
+        }
+        MidiGroups out;
+        for (auto& g : groups) { g.second.sort(); out.push_back({ g.first, g.second }); }
+        return out;
     }
     static juce::Array<juce::File> presetFiles()
     {
@@ -517,6 +545,32 @@ private:
                 else juce::DragAndDropContainer::performExternalDragDropOfFiles(files, false, this);
                 done({});
             })
+            .withNativeFunction("addMidi", [this](const Args& a, Done done)
+            {
+                const bool folder = a[0];
+                chooser = std::make_unique<juce::FileChooser>(folder ? "Carpeta de MIDIs" : "Archivos MIDI",
+                                                              juce::File(), folder ? "" : "*.mid;*.midi");
+                const int flags = juce::FileBrowserComponent::openMode
+                    | (folder ? juce::FileBrowserComponent::canSelectDirectories
+                              : juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems);
+                chooser->launchAsync(flags, [this](const juce::FileChooser& fc)
+                {
+                    if (fc.getResults().isEmpty()) return;
+                    juce::StringArray paths;
+                    paths.addLines(Processor::setting("midi_tb.txt").loadFileAsString());
+                    for (auto& f : fc.getResults()) paths.addIfNotAlreadyThere(f.getFullPathName());
+                    paths.removeEmptyStrings();
+                    Processor::setting("midi_tb.txt").replaceWithText(paths.joinIntoString("\n"));
+                    web.evaluateJavascript("loadMidiList(true)");
+                });
+                done({});
+            })
+            .withNativeFunction("clearMidi", [this](const Args&, Done done)
+            {
+                Processor::setting("midi_tb.txt").deleteFile();
+                web.evaluateJavascript("loadMidiList(true)");
+                done({});
+            })
             .withNativeFunction("save", [this](const Args& a, Done done) { { const juce::ScopedLock sl(proc.stateLock); proc.uiState = a[0].toString(); } done({}); })
             .withNativeFunction("resize", [this](const Args& a, Done done)
             {
@@ -553,6 +607,30 @@ private:
                     return Web::Resource { { d, d + size }, type };
                 };
                 auto text = [&reply](const juce::String& t) { return reply(t.toRawUTF8(), t.getNumBytesAsUTF8(), "application/json"); };
+                if (url == "/midi.json")
+                {
+                    midis = Processor::midiGroups();
+                    juce::Array<juce::var> out;
+                    for (auto& g : midis)
+                    {
+                        juce::Array<juce::var> names;
+                        for (auto& f : g.second) names.add(f.getFileName());
+                        auto* o = new juce::DynamicObject();
+                        o->setProperty("name", g.first); o->setProperty("files", names);
+                        out.add(juce::var(o));
+                    }
+                    return text(juce::JSON::toString(juce::var(out), true));
+                }
+                if (url.startsWith("/midi/"))
+                {
+                    const auto parts = juce::StringArray::fromTokens(url.substring(6), "/", "");
+                    const int i = parts[0].getIntValue(), j = parts[1].getIntValue();
+                    juce::MemoryBlock bytes;
+                    if (juce::isPositiveAndBelow(i, (int) midis.size()) && juce::isPositiveAndBelow(j, midis[(size_t) i].second.size())
+                        && midis[(size_t) i].second[j].loadFileAsData(bytes))
+                        return reply(bytes.getData(), bytes.getSize(), "application/octet-stream");
+                    return std::nullopt;
+                }
                 if (url == "/presets.json")
                 {
                     juce::Array<juce::var> names;
@@ -616,6 +694,7 @@ private:
     }
     Processor& proc;
     std::vector<juce::Array<juce::File>> files;
+    Processor::MidiGroups midis;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::WebBrowserComponent web;
     int lastStep = -2;

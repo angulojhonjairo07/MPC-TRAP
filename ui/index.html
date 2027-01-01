@@ -1137,4 +1137,46 @@ sel.onchange=()=>{S.tab=+sel.value;load(S.tab,0);sel.blur();paint()};setInterval
 header{flex-wrap:wrap;gap:8px;padding:3px 8px}header button,header select,header input{font-size:11px;padding:2px 6px}
 header #lib{font-size:14px}header select:not(#lib){max-width:140px}header input[placeholder]{width:105px!important}header #cpu{display:none}
 </style>
+<script>
+/* el tamaño ya no depende de lo que esté abierto: el piano roll se desplaza por dentro */
+removeEventListener("resize",fit);
+fit=()=>{const a=document.getElementById("app");window.Z=Math.max(.5,Math.min(innerWidth/1240,innerHeight/760));
+ Object.assign(a.style,{zoom:Z,width:innerWidth/Z+"px",height:innerHeight/Z+"px"})};
+addEventListener("resize",fit);fit();
+</script>
+<script>
+/* CARPETAS DE MIDI del usuario (solo en el plugin) */
+if(window.__JUCE__){
+ const call=(name,...params)=>window.__JUCE__.backend.emitEvent("__juce__invoke",{name,params,resultId:0});
+ const get=u=>fetch(u,{cache:"no-store"});
+ let groups=[],openG=-1;
+ async function apply(i,j){
+  try{
+   const name=groups[i].files[j],m=parse(await(await get("/midi/"+i+"/"+j)).arrayBuffer());
+   if(!m.notes.length)return say("Ese MIDI no tiene notas: "+name);
+   const t=$("dest").value===""?null:+$("dest").value,x=convert(m,name,t);
+   if(t==null)P=x.p;else P[t]=x.p[t];
+   S.len=64;pages();if(!S.sync&&x.bpm)setBpm(x.bpm);draw();
+   say((t==null?"Patrón cargado: ":NAMES[t]+" cargado con ")+name+(x.cut?" (solo los primeros 4 compases)":""));
+  }catch(e){say("No se pudo leer ese MIDI.")}
+ }
+ const ui0=ui;
+ ui=()=>{ui0();if(S.tab!=3)return;
+  groups.forEach((g,i)=>{
+   const d=el("details","",$("list"));el("summary","",d,"📁 "+g.name+" ("+g.files.length+")");
+   const fill=()=>{if(d.children.length==1)g.files.forEach((f,j)=>{el("button","p",d,f).onclick=()=>apply(i,j)})};
+   if(openG==i){fill();d.open=true}
+   d.addEventListener("toggle",()=>{if(d.open){openG=i;fill()}else if(openG==i)openG=-1});
+  });
+ };
+ window.loadMidiList=async show=>{groups=await(await get("/midi.json")).json();if(show){S.tab=3;openG=groups.length-1}ui()};
+ const bar=$("imp").parentNode,before=$("list");
+ const mk=(text,fn)=>{const b=el("button","",bar,text);b.style.cssText="width:100%;margin-bottom:3px";b.onclick=fn;bar.insertBefore(b,before)};
+ mk("+ Carpeta de MIDIs",()=>call("addMidi",true));
+ mk("Quitar carpetas MIDI",()=>call("clearMidi"));
+ $("impAll").hidden=true;
+ $("imp").textContent="+ Archivos MIDI";$("imp").onclick=()=>call("addMidi",false);
+ loadMidiList(false);
+}
+</script>
 </body></html>
